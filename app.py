@@ -393,13 +393,16 @@ def inyectar():
     pendientes = abiertas = nuevos = sin_leer = 0
     if current_user.is_authenticated:
         yo = current_user.id
+        # los matches de cuentas que ya no existen no cuentan (dejarían el aviso rojo para siempre)
+        ids = db.session.query(Usuario.id)
+        existen = Match.user1_id.in_(ids) & Match.user2_id.in_(ids)
         sin_leer = (db.session.query(func.count(Mensaje.id)).join(Match, Mensaje.match_id == Match.id)
-                    .filter(Match.estado == 'match', Mensaje.remitente_id != yo)
+                    .filter(Match.estado == 'match', Mensaje.remitente_id != yo, existen)
                     .filter(((Match.user1_id == yo) & (Mensaje.id > func.coalesce(Match.leido1, 0))) |
                             ((Match.user2_id == yo) & (Mensaje.id > func.coalesce(Match.leido2, 0)))).scalar() or 0)
-        pendientes = Match.query.filter_by(user2_id=yo, estado='pendiente').count()
+        pendientes = Match.query.filter_by(user2_id=yo, estado='pendiente').filter(existen).count()
         abiertas = Solicitud.query.filter_by(estado=SE_BUSCA).count()
-        nuevos = Match.query.filter(Match.estado == 'match').filter(
+        nuevos = Match.query.filter(Match.estado == 'match', existen).filter(
             ((Match.user1_id == yo) & (Match.visto1 == False)) |       # noqa: E712
             ((Match.user2_id == yo) & (Match.visto2 == False))).count()  # noqa: E712
     return dict(csrf_token=csrf_token, NOMBRE_SITIO=NOMBRE_SITIO, LEMA_SITIO=LEMA_SITIO,
@@ -874,7 +877,10 @@ def matches():
     datos = []
     for m in filas:
         otro_id, mio_id, suyo_id, nuevo = lado(m, yo)
-        datos.append({'match': m, 'usuario': db.session.get(Usuario, otro_id), 'nuevo': nuevo,
+        otro = db.session.get(Usuario, otro_id)
+        if otro is None:          # la otra cuenta ya no existe
+            continue
+        datos.append({'match': m, 'usuario': otro, 'nuevo': nuevo,
                       'mio': db.session.get(Personaje, mio_id) if mio_id else None,
                       'suyo': db.session.get(Personaje, suyo_id) if suyo_id else None})
         if m.user1_id == yo:
@@ -1030,6 +1036,7 @@ def conexiones():
     recibidas = [fila(m) for m in todas if m.estado == 'pendiente' and m.user2_id == uid]
     enviadas = [fila(m) for m in todas if m.estado == 'pendiente' and m.user1_id == uid]
     activas = [fila(m) for m in todas if m.estado == 'match']
+    recibidas, enviadas, activas = ([f for f in lista if f] for lista in (recibidas, enviadas, activas))
     return render_template('conexiones.html', recibidas=recibidas, enviadas=enviadas, activas=activas)
 
 
@@ -1100,6 +1107,8 @@ def api_chats():
     chats, total = [], 0
     for m in filas:
         otro = db.session.get(Usuario, m.user2_id if m.user1_id == yo else m.user1_id)
+        if otro is None:          # la otra cuenta ya no existe
+            continue
         ultimo = Mensaje.query.filter_by(match_id=m.id).order_by(Mensaje.id.desc()).first()
         leido = (m.leido1 if m.user1_id == yo else m.leido2) or 0
         sin_leer = Mensaje.query.filter(Mensaje.match_id == m.id, Mensaje.id > leido, Mensaje.remitente_id != yo).count()
