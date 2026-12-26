@@ -1,4 +1,11 @@
 (function () {
+  // Confirmación antes de acciones que borran o cambian cosas
+  document.addEventListener('submit', function (e) {
+    var f = e.target;
+    var msg = f.getAttribute('data-confirmar');
+    if (msg && !f.hasAttribute('data-ajax') && !window.confirm(msg)) e.preventDefault();
+  });
+
   // Menú lateral en el celular
   var menu = document.getElementById('menu'), velo = document.getElementById('velo');
   var btn = document.getElementById('btn-menu');

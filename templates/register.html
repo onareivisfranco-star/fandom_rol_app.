@@ -7,7 +7,7 @@
   <form method="post" style="display:grid;gap:14px">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <div><label class="et" for="username">Nombre de usuario</label>
-      <input id="username" class="campo" name="username" required minlength="3" autocomplete="username"></div>
+      <input id="username" class="campo" name="username" required minlength="3" maxlength="40" autocomplete="username"></div>
     <div><label class="et" for="password">Contraseña</label>
       <input id="password" class="campo" type="password" name="password" required minlength="6" autocomplete="new-password">
       <div class="ayuda">Mínimo 6 caracteres.</div></div>
@@ -15,6 +15,6 @@
       <input id="invite_code" class="campo" name="invite_code" required autocomplete="off"></div>
     <button class="btn btn-neon btn-completo">Crear cuenta</button>
   </form>
-  <p class="ayuda" style="text-align:center">Un admin aprobará tu cuenta antes de que puedas entrar.</p>
+  <p class="ayuda" style="text-align:center">Con el código correcto entras al instante.</p>
 </section>
 {% endblock %}

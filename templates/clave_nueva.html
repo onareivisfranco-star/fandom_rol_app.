@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block titulo %}Nueva contraseña{% endblock %}
+{% block content %}
+<section class="panel" style="max-width:440px;margin:20px auto">
+  <h1 class="titulo-seccion cursivo" style="text-align:center">Pon tu nueva contraseña</h1>
+  <p class="suave" style="text-align:center">Entraste con una contraseña temporal. Cámbiala para continuar.</p>
+  <form method="post" style="display:grid;gap:14px">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div><label class="et" for="nueva">Contraseña nueva</label>
+      <input id="nueva" class="campo" type="password" name="nueva" required minlength="6" autocomplete="new-password"></div>
+    <div><label class="et" for="repetir">Repite la contraseña nueva</label>
+      <input id="repetir" class="campo" type="password" name="repetir" required minlength="6" autocomplete="new-password"></div>
+    <button class="btn btn-neon btn-completo">Guardar contraseña</button>
+  </form>
+</section>
+{% endblock %}

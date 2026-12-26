@@ -23,7 +23,10 @@ CUENTAS: DUEÑA DEL GRUPO Y CREADORA (mismos permisos)
 
 PANEL DE ADMIN (tarjetas que llevan a cada vista)
 - Roleros: nombres de todos los miembros, puntos, suspender, hacer/quitar admin, renombrar.
-- Por aprobar: cuentas nuevas con Aprobar o Rechazar (rechazar elimina la cuenta).
+- Suspendidas: cuentas sin acceso, con Reactivar o Eliminar.
+- Entrada: basta el código de invitación (ya no hay aprobación).
+- Solo dueña y creadora (en Roleros): Restablecer contraseña (temporal, 24 h) y Eliminar cuenta.
+- Las fotos subidas se guardan en la base de datos (tabla foto).
 - Personajes por usuario: cada usuario con su lista. Quitar, liberar, agregar si hubo un error al registrar, y "Liberar todos".
 - Lista de personajes (gestión): personajes por fandom, con OCs aparte; acordeones con contadores de libres y ocupados;
   búsqueda en tiempo real; usuarios salientes con liberación masiva; botones Asignar / Liberar en cada fila sin recargar;

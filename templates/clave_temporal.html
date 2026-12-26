@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block titulo %}Contraseña temporal{% endblock %}
+{% block content %}
+<section class="panel" style="max-width:520px;margin:30px auto;text-align:center">
+  <h1 class="titulo-seccion cursivo">Contraseña temporal de {{ u.username }}</h1>
+  <p style="font-size:1.8rem;letter-spacing:2px;user-select:all"><b>{{ temporal }}</b></p>
+  <p class="suave">Cópiala ahora: no se vuelve a mostrar. Envíasela por privado.
+    Sirve durante {{ horas }} horas y al entrar tendrá que poner una nueva.</p>
+  <a class="btn btn-neon" href="{{ url_for('admin_roleros') }}">Volver a Roleros</a>
+</section>
+{% endblock %}

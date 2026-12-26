@@ -41,7 +41,7 @@
     <div class="fila">
       <a class="btn btn-suave btn-sm" style="flex:1" href="{{ url_for('personaje_editar', pid=pj.id) }}">{{ ico('edit', 16) }}Editar</a>
       <form method="post" action="{{ url_for('personaje_eliminar', pid=pj.id) }}" style="flex:1"
-            onsubmit="return confirm('¿Eliminar a {{ pj.nombre|e }}? No se puede deshacer.')">
+            data-confirmar="¿Eliminar a {{ pj.nombre }}? No se puede deshacer.">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <button class="btn btn-peligro btn-sm btn-completo">{{ ico('trash', 16) }}Eliminar</button>
       </form>

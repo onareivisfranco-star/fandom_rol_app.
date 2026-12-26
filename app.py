@@ -1,4 +1,6 @@
+import base64
 import hmac
+import io
 import os
 import time
 from collections import defaultdict, deque
@@ -7,20 +9,20 @@ import re
 import secrets
 import shutil
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import click
-from flask import (Flask, abort, flash, jsonify, redirect, render_template, request,
+from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request,
                    session, url_for)
 from flask_login import (LoginManager, UserMixin, current_user, login_required,
                          login_user, logout_user)
 from flask_sqlalchemy import SQLAlchemy
 from markupsafe import Markup, escape
-from sqlalchemy import func, text
+from PIL import Image, ImageOps
+from sqlalchemy import func, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
-from werkzeug.utils import secure_filename
 
 from iconos import ico
 
@@ -50,13 +52,14 @@ app.config['SQLALCHEMY_DATABASE_URI'] = db_url
 
 app.config['SQLALCHEMY_DATABASE_URI'] = db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['UPLOAD_FOLDER'] = os.path.join(BASE_DIR, 'static', 'uploads')
 app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024  # fotos de hasta 5 MB
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True, 'pool_recycle': 280}
 
-EXTENSIONES_OK = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
+FORMATOS_OK = {'PNG', 'JPEG', 'GIF', 'WEBP'}
+LADO_MAXIMO_FOTO = 1000             # las fotos se reducen antes de guardarse
+GIF_MAXIMO = 2 * 1024 * 1024        # los GIF animados se guardan tal cual, hasta 2 MB
+HORAS_CLAVE_TEMPORAL = 24
 NOMBRE_SITIO = 'Multi Roll Play'
 LEMA_SITIO = 'Un mundo, infinitas historias'
 CODIGO_POR_DEFECTO = 'FANDOM2026'
@@ -113,13 +116,23 @@ class Usuario(UserMixin, db.Model):
     password_hash = db.Column(db.String(200), nullable=False)
     role = db.Column(db.String(20), default='user')       # 'user', 'admin', 'owner' (dueña) o 'creator' (creadora)
     puntos = db.Column(db.Integer, default=0)
-    is_approved = db.Column(db.Boolean, default=False)         # lo aprueba un admin
+    is_approved = db.Column(db.Boolean, default=True)          # False = cuenta suspendida
+    debe_cambiar = db.Column(db.Boolean, default=False)        # entró con una contraseña temporal
+    temp_expira = db.Column(db.DateTime, nullable=True)        # hasta cuándo sirve la temporal (UTC)
     foto_url = db.Column(db.String(300), nullable=True)        # foto de perfil
     bio = db.Column(db.String(300), nullable=True)             # presentación breve
     # sin borrado en cascada: si una cuenta se elimina, sus personajes quedan libres en la lista
     personajes = db.relationship('Personaje', backref='dueno', lazy=True, cascade='save-update, merge')
     solicitudes = db.relationship('Solicitud', backref='autor', lazy=True,
                                   cascade='all, delete-orphan')
+
+    def get_id(self):
+        # Incluye una huella de la contraseña: al cambiarla se cierran las sesiones anteriores.
+        return f'{self.id}:{self.password_hash[-16:]}'
+
+    @property
+    def temporal_vencida(self):
+        return bool(self.debe_cambiar and self.temp_expira and self.temp_expira < datetime.utcnow())
 
     @property
     def es_dueno(self):          # nivel máximo: la dueña del grupo y la creadora tienen los mismos permisos
@@ -214,6 +227,13 @@ class Mensaje(db.Model):
     creado = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class Foto(db.Model):
+    """Fotos subidas por los usuarios, guardadas como texto base64."""
+    id = db.Column(db.String(32), primary_key=True)
+    tipo = db.Column(db.String(30), nullable=False)          # ej. image/webp
+    datos = db.Column(db.Text, nullable=False)
+
+
 class Ajuste(db.Model):
     clave = db.Column(db.String(50), primary_key=True)
     valor = db.Column(db.String(200), nullable=False)
@@ -221,7 +241,11 @@ class Ajuste(db.Model):
 
 @login_manager.user_loader
 def load_user(user_id):
-    return db.session.get(Usuario, int(user_id))
+    uid, _, _ = str(user_id).partition(':')
+    u = db.session.get(Usuario, int(uid)) if uid.isdigit() else None
+    if u is None or not u.is_approved or u.get_id() != user_id:
+        return None              # suspendida, eliminada o con contraseña cambiada: se cierra la sesión
+    return u
 
 
 # ------------------------------------------------------------------
@@ -337,17 +361,60 @@ def codigo_invitacion():
     return aj.valor if aj else CODIGO_POR_DEFECTO
 
 
+def guardar_bytes_imagen(contenido):
+    """Comprueba que sea una imagen, la reduce y la guarda en la base. Devuelve la URL o None."""
+    try:
+        img = Image.open(io.BytesIO(contenido))
+        if img.format not in FORMATOS_OK:
+            return None
+        if img.format == 'GIF' and getattr(img, 'is_animated', False):
+            if len(contenido) > GIF_MAXIMO:
+                return None
+            tipo, salida = 'image/gif', contenido
+        else:
+            img = ImageOps.exif_transpose(img)                 # respeta la orientación del celular
+            img = img.convert('RGBA' if img.has_transparency_data else 'RGB')
+            img.thumbnail((LADO_MAXIMO_FOTO, LADO_MAXIMO_FOTO))
+            buf = io.BytesIO()
+            img.save(buf, 'WEBP', quality=82)
+            tipo, salida = 'image/webp', buf.getvalue()
+    except Exception:             # archivo dañado, falso o gigantesco
+        return None
+    foto = Foto(id=uuid.uuid4().hex, tipo=tipo, datos=base64.b64encode(salida).decode('ascii'))
+    db.session.add(foto)
+    return f'/foto/{foto.id}'
+
+
 def guardar_imagen(archivo):
-    """Guarda una foto subida con nombre único. Devuelve la URL o None."""
+    """Guarda una foto subida. Devuelve la URL o None."""
     if not archivo or not archivo.filename:
         return None
-    ext = archivo.filename.rsplit('.', 1)[-1].lower() if '.' in archivo.filename else ''
-    if ext not in EXTENSIONES_OK:
-        flash('Esa imagen no es válida. Usa PNG, JPG, GIF o WEBP.', 'warning')
-        return None
-    nombre = f'{uuid.uuid4().hex}.{ext}'
-    archivo.save(os.path.join(app.config['UPLOAD_FOLDER'], secure_filename(nombre)))
-    return url_for('static', filename=f'uploads/{nombre}')
+    url = guardar_bytes_imagen(archivo.read())
+    if url is None:
+        flash('Esa imagen no es válida. Usa PNG, JPG, GIF o WEBP (GIF animado: hasta 2 MB).', 'warning')
+    return url
+
+
+def borrar_foto_sin_uso(url):
+    """Borra la foto de la base cuando ya ningún perfil ni personaje la usa."""
+    if not url or not url.startswith('/foto/'):
+        return
+    db.session.flush()
+    if (Usuario.query.filter_by(foto_url=url).first() or
+            Personaje.query.filter_by(avatar_url=url).first()):
+        return
+    foto = db.session.get(Foto, url.rsplit('/', 1)[-1])
+    if foto:
+        db.session.delete(foto)
+
+
+@app.route('/foto/<fid>')
+def ver_foto(fid):
+    foto = db.get_or_404(Foto, fid)
+    r = Response(base64.b64decode(foto.datos), mimetype=foto.tipo)
+    r.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    r.headers['X-Content-Type-Options'] = 'nosniff'
+    return r
 
 
 def admin_required(f):
@@ -386,6 +453,16 @@ def proteger_csrf():
         enviado = request.form.get('_csrf') or request.headers.get('X-CSRF-Token', '')
         if not hmac.compare_digest(session.get('_csrf', '').encode(), enviado.encode()):
             abort(400)
+
+
+@app.before_request
+def exigir_cambio_de_clave():
+    if request.endpoint in (None, 'static', 'ver_foto', 'logout', 'clave_nueva'):
+        return None
+    if current_user.is_authenticated and current_user.debe_cambiar:
+        if request.path.startswith('/api/') or request.headers.get('X-Requested-With') == 'fetch':
+            return jsonify(ok=False, mensaje='Primero cambia tu contraseña temporal.'), 403
+        return redirect(url_for('clave_nueva'))
 
 
 @app.context_processor
@@ -459,11 +536,16 @@ def register():
             flash('Ese nombre de usuario ya existe.', 'warning')
             return redirect(url_for('register'))
 
-        db.session.add(Usuario(username=username, is_approved=False,
-                               password_hash=generate_password_hash(password)))
+        if len(username) > 40:
+            flash('El nombre de usuario puede tener hasta 40 caracteres.', 'warning')
+            return redirect(url_for('register'))
+        usuario = Usuario(username=username, is_approved=True,
+                          password_hash=generate_password_hash(password))
+        db.session.add(usuario)
         db.session.commit()
-        flash('Cuenta creada. Un admin la aprobará pronto y podrás entrar.', 'success')
-        return redirect(url_for('login'))
+        login_user(usuario)
+        flash('¡Cuenta creada! Ya estás dentro.', 'success')
+        return redirect(url_for('home'))
     return render_template('register.html')
 
 
@@ -478,7 +560,10 @@ def login():
         usuario = Usuario.query.filter(func.lower(Usuario.username) == username.lower()).first()
         if usuario and check_password_hash(usuario.password_hash, request.form.get('password') or ''):
             if not usuario.is_approved:
-                flash('Tu cuenta aún no fue aprobada por un admin.', 'warning')
+                flash('Tu cuenta está suspendida. Habla con la dueña del grupo.', 'warning')
+                return redirect(url_for('login'))
+            if usuario.temporal_vencida:
+                flash('Esa contraseña temporal ya venció. Pide una nueva.', 'warning')
                 return redirect(url_for('login'))
             login_user(usuario)
             return redirect(url_for('home'))
@@ -561,11 +646,14 @@ def perfil_editar():
             return redirect(url_for('profile', editar=1))
         u.username = nuevo
     u.bio = (request.form.get('bio') or '').strip()[:300] or None
+    anterior = u.foto_url
     if request.form.get('quitar_foto'):
         u.foto_url = None
     foto = guardar_imagen(request.files.get('foto'))
     if foto:
         u.foto_url = foto
+    if u.foto_url != anterior:
+        borrar_foto_sin_uso(anterior)
     db.session.commit()
     flash('Perfil actualizado.', 'success')
     return redirect(url_for('profile'))
@@ -581,10 +669,40 @@ def perfil_password():
     elif len(nueva) < 6 or nueva != (request.form.get('repetir') or ''):
         flash('La nueva contraseña necesita 6 caracteres o más y debe repetirse igual.', 'warning')
     else:
-        current_user.password_hash = generate_password_hash(nueva)
-        db.session.commit()
+        poner_clave_propia(nueva)
         flash('Contraseña cambiada.', 'success')
     return redirect(url_for('profile', editar=1))
+
+
+def poner_clave_propia(nueva):
+    u = current_user._get_current_object()
+    u.password_hash = generate_password_hash(nueva)
+    u.debe_cambiar, u.temp_expira = False, None
+    db.session.commit()
+    login_user(u)          # mantiene abierta esta sesión; las demás se cierran
+
+
+@app.route('/clave-nueva', methods=['GET', 'POST'])
+@login_required
+def clave_nueva():
+    """Pantalla obligatoria después de entrar con una contraseña temporal."""
+    if not current_user.debe_cambiar:
+        return redirect(url_for('home'))
+    if current_user.temporal_vencida:
+        logout_user()
+        flash('Esa contraseña temporal ya venció. Pide una nueva.', 'warning')
+        return redirect(url_for('login'))
+    if request.method == 'POST':
+        nueva = request.form.get('nueva') or ''
+        if len(nueva) < 6 or nueva != (request.form.get('repetir') or ''):
+            flash('La nueva contraseña necesita 6 caracteres o más y debe repetirse igual.', 'warning')
+        elif check_password_hash(current_user.password_hash, nueva):
+            flash('Elige una contraseña distinta de la temporal.', 'warning')
+        else:
+            poner_clave_propia(nueva)
+            flash('¡Listo! Ya tienes tu nueva contraseña.', 'success')
+            return redirect(url_for('home'))
+    return render_template('clave_nueva.html')
 
 
 @app.route('/u/<int:uid>')
@@ -615,12 +733,15 @@ def leer_formulario_personaje(pj):
     pj.genero = genero if genero in GENEROS else None
     tipo = request.form.get('tipo_rol')
     pj.tipo_rol = tipo if tipo in TIPOS_ROL else None
+    anterior = pj.avatar_url
     foto = guardar_imagen(request.files.get('avatar_file'))
     url = (request.form.get('avatar_url') or '').strip()
     if foto:
         pj.avatar_url = foto
     elif url.startswith(('http://', 'https://')):
         pj.avatar_url = url[:300]
+    if pj.avatar_url != anterior:
+        borrar_foto_sin_uso(anterior)
     return True
 
 
@@ -674,7 +795,9 @@ def personaje_eliminar(pid):
     if pj.usuario_id != current_user.id:
         abort(403)
     Interes.query.filter_by(personaje_id=pj.id).delete()
+    foto = pj.avatar_url
     db.session.delete(pj)
+    borrar_foto_sin_uso(foto)
     db.session.commit()
     flash('Personaje eliminado.', 'info')
     return redirect(url_for('profile'))
@@ -1261,7 +1384,7 @@ def admin_aprobar(uid):
         abort(403)
     u.is_approved = not u.is_approved
     db.session.commit()
-    flash(f'{u.username}: cuenta {"aprobada" if u.is_approved else "suspendida"}.', 'success')
+    flash(f'{u.username}: cuenta {"reactivada" if u.is_approved else "suspendida"}.', 'success')
     return redirect(url_for('admin'))
 
 
@@ -1274,7 +1397,7 @@ def admin_rol(uid):
         flash('El dueño no puede cambiar su propio rol.', 'warning')
         return redirect(url_for('admin'))
     if not u.is_approved:
-        flash('Primero aprueba la cuenta de esa persona.', 'warning')
+        flash('Primero reactiva la cuenta de esa persona.', 'warning')
         return redirect(url_for('admin'))
     u.role = 'user' if u.es_admin else 'admin'
     db.session.commit()
@@ -1297,18 +1420,63 @@ def admin_codigo():
     return redirect(url_for('admin'))
 
 
+def eliminar_cuenta(u):
+    """Borra la cuenta, sus chats y búsquedas. Sus personajes quedan libres en la lista."""
+    for p in list(u.personajes):
+        liberar_personaje(p)
+    for m in Match.query.filter((Match.user1_id == u.id) | (Match.user2_id == u.id)).all():
+        db.session.delete(m)                    # borra también los mensajes
+    Interes.query.filter_by(usuario_id=u.id).delete()
+    foto = u.foto_url
+    db.session.delete(u)
+    borrar_foto_sin_uso(foto)
+    db.session.commit()
+
+
 @app.route('/admin/rechazar/<int:uid>', methods=['POST'])
 @admin_required
 def admin_rechazar(uid):
-    """Rechaza una cuenta que todavía no fue aprobada (se elimina)."""
+    """Un admin puede eliminar una cuenta suspendida que no sea de admin."""
     u = db.get_or_404(Usuario, uid)
     if u.is_approved or u.es_admin:
         abort(403)
     nombre = u.username
-    db.session.delete(u)
-    db.session.commit()
-    flash(f'Cuenta de {nombre} rechazada y eliminada.', 'info')
+    eliminar_cuenta(u)
+    flash(f'Cuenta de {nombre} eliminada.', 'info')
     return redirect(url_for('admin_pendientes'))
+
+
+@app.route('/admin/eliminar/<int:uid>', methods=['POST'])
+@owner_required
+def admin_eliminar(uid):
+    """La dueña o la creadora eliminan cualquier cuenta, menos las de nivel máximo."""
+    u = db.get_or_404(Usuario, uid)
+    if u.es_dueno or u.id == current_user.id:
+        abort(403)
+    nombre = u.username
+    eliminar_cuenta(u)
+    flash(f'Cuenta de {nombre} eliminada. Sus personajes quedaron libres.', 'info')
+    return redirect(url_for('admin_roleros'))
+
+
+@app.route('/admin/restablecer/<int:uid>', methods=['POST'])
+@owner_required
+def admin_restablecer(uid):
+    """Crea una contraseña temporal. Se muestra una sola vez y caduca."""
+    u = db.get_or_404(Usuario, uid)
+    if u.id == current_user.id:
+        abort(403)
+    letras = 'abcdefghjkmnpqrstuvwxyz23456789'          # sin letras que se confunden
+    temporal = ''.join(secrets.choice(letras) for _ in range(10))
+    u.password_hash = generate_password_hash(temporal)
+    u.debe_cambiar = True
+    u.temp_expira = datetime.utcnow() + timedelta(hours=HORAS_CLAVE_TEMPORAL)
+    db.session.commit()
+    _FALLOS.pop('login-user|' + u.username.lower(), None)   # por si quedó bloqueado al intentar
+    r = app.make_response(render_template('clave_temporal.html', u=u, temporal=temporal,
+                                          horas=HORAS_CLAVE_TEMPORAL, stats=datos_admin(), activa='roleros'))
+    r.headers['Cache-Control'] = 'no-store'
+    return r
 
 
 @app.route('/admin/renombrar/<int:uid>', methods=['POST'])
@@ -1359,7 +1527,7 @@ def admin_pj_asignar(pid):
     nombre = (request.form.get('usuario') or '').strip()
     u = Usuario.query.filter(func.lower(Usuario.username) == nombre.lower()).first() if nombre else None
     if u is None or not u.is_approved:
-        return responder_admin('Escribe el nombre de un usuario aprobado (elígelo de la lista).', ok=False)
+        return responder_admin('Escribe el nombre de un usuario activo (elígelo de la lista).', ok=False)
     pj.dueno = u
     pj.estado_rol = 'Buscando rol'
     db.session.commit()
@@ -1374,7 +1542,9 @@ def admin_pj_eliminar(pid):
     pj = db.get_or_404(Personaje, pid)
     nombre = pj.nombre
     Interes.query.filter_by(personaje_id=pj.id).delete()
+    foto = pj.avatar_url
     db.session.delete(pj)
+    borrar_foto_sin_uso(foto)
     db.session.commit()
     return responder_admin(f'{nombre} se eliminó de la lista.', id=pid)
 
@@ -1475,7 +1645,9 @@ def admin_lista_guardar():
     if request.form.get('quitar_libres'):
         for k, p in list(existentes.items()):
             if p.libre and k not in vistos and p.id is not None:     # solo libres: nunca toca personajes con dueño
+                foto = p.avatar_url
                 db.session.delete(p)
+                borrar_foto_sin_uso(foto)
                 quitados += 1
     db.session.commit()
     texto = f'Lista guardada: {nuevos} personaje(s) nuevos'
@@ -1545,6 +1717,31 @@ def renombrar_usuario(actual, nuevo):
     db.session.commit()
     click.echo(f'Listo: {actual} ahora se llama {u.username}.')
 
+def agregar_columnas_nuevas():
+    """Columnas de esta actualización. Sirve en SQLite y en Postgres; no borra nada."""
+    tipo_fecha = 'DATETIME' if db.engine.dialect.name == 'sqlite' else 'TIMESTAMP'
+    existentes = {c['name'] for c in inspect(db.engine).get_columns('usuario')}
+    si_falta = 'IF NOT EXISTS ' if db.engine.dialect.name == 'postgresql' else ''
+    with db.engine.begin() as con:
+        for col, tipo in (('debe_cambiar', 'BOOLEAN DEFAULT FALSE'), ('temp_expira', tipo_fecha)):
+            if col not in existentes:
+                con.execute(text(f'ALTER TABLE usuario ADD COLUMN {si_falta}{col} {tipo}'))
+
+
+def importar_fotos_antiguas():
+    """Pasa a la base las fotos que todavía existan en static/uploads."""
+    carpeta = os.path.join(BASE_DIR, 'static', 'uploads')
+    for modelo, campo in ((Usuario, 'foto_url'), (Personaje, 'avatar_url')):
+        for fila in modelo.query.filter(getattr(modelo, campo).like('%/static/uploads/%')).all():
+            ruta = os.path.join(carpeta, os.path.basename(getattr(fila, campo)))
+            if os.path.isfile(ruta):
+                with open(ruta, 'rb') as f:
+                    nueva = guardar_bytes_imagen(f.read())
+                if nueva:
+                    setattr(fila, campo, nueva)
+    db.session.commit()
+
+
 with app.app_context():
     es_sqlite = db.engine.dialect.name == 'sqlite'
     if es_sqlite:
@@ -1554,6 +1751,8 @@ with app.app_context():
     if es_sqlite:
         terminar_personaje()
         migrar_columnas()
+    agregar_columnas_nuevas()
+    importar_fotos_antiguas()
 
 
 if __name__ == '__main__':

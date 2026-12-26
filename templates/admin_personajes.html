@@ -17,7 +17,7 @@
     {{ avatar(u, 'avatar-sm') }}
     <span class="acordeon-nombre"><a href="{{ url_for('perfil_usuario', uid=u.id) }}">{{ u.username }}</a>
       {% if u.es_admin %}<span class="insignia {{ 'insignia-dueno' if u.es_dueno else 'insignia-admin' }}">{{ u.etiqueta_rol }}</span>{% endif %}
-      {% if not u.is_approved %}<span class="insignia insignia-pend">Pendiente</span>{% endif %}</span>
+      {% if not u.is_approved %}<span class="insignia insignia-pend">Suspendida</span>{% endif %}</span>
     <span class="contadores"><span class="cont"><b data-total>{{ u.personajes|length }}</b> personaje{{ '' if u.personajes|length == 1 else 's' }}</span></span>
   </summary>
   <ul class="pj-filas" data-lista-usuario>

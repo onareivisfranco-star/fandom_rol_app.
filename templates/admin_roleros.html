@@ -5,7 +5,7 @@
 <section class="panel">
   <h1 class="titulo-seccion cursivo" style="margin-bottom:4px">{{ ico('users', 26) }}Roleros ({{ usuarios|length }})</h1>
   <p class="suave" style="margin-top:0">
-    {% if current_user.es_dueno %}Como {{ current_user.etiqueta_rol|lower }} puedes nombrar o quitar admins y renombrar cuentas. Los admins dan puntos y aprueban cuentas.
+    {% if current_user.es_dueno %}Como {{ current_user.etiqueta_rol|lower }} puedes nombrar o quitar admins y renombrar cuentas. Los admins dan puntos y suspenden cuentas. Tú también puedes restablecer contraseñas y eliminar cuentas.
     {% else %}Aquí ves a todos los miembros. Solo la dueña y la creadora nombran o quitan admins.{% endif %}
   </p>
   <input class="campo buscador" style="margin:0 0 14px" type="search" data-buscar="#lista-roleros" placeholder="Buscar un nombre…" aria-label="Buscar rolero">
@@ -48,6 +48,20 @@
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input class="campo campo-mini" name="username" placeholder="Nuevo nombre" minlength="3" maxlength="40" required aria-label="Nuevo nombre para {{ u.username }}">
       <button class="btn btn-linea btn-sm">Renombrar</button>
+    </form>
+    {% endif %}
+    {% if current_user.es_dueno and u.id != current_user.id %}
+    <form method="post" action="{{ url_for('admin_restablecer', uid=u.id) }}"
+          data-confirmar="¿Restablecer la contraseña de {{ u.username }}? La actual dejará de funcionar.">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button class="btn btn-linea btn-sm">Restablecer contraseña</button>
+    </form>
+    {% endif %}
+    {% if current_user.es_dueno and not u.es_dueno %}
+    <form method="post" action="{{ url_for('admin_eliminar', uid=u.id) }}"
+          data-confirmar="¿Eliminar la cuenta de {{ u.username }}? Se borran sus chats y sus personajes quedan libres. No se puede deshacer.">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button class="btn btn-peligro btn-sm">Eliminar cuenta</button>
     </form>
     {% endif %}
   </div>

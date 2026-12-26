@@ -7,7 +7,7 @@
   <p class="suave" style="margin-top:0">Toca una tarjeta para ver el detalle.</p>
   <div class="stats">
     <a class="stat stat-link" href="{{ url_for('admin_roleros') }}">{{ ico('users', 22) }}<b>{{ stats.usuarios }}</b>roleros<small>Ver nombres</small></a>
-    <a class="stat stat-link {{ 'stat-alerta' if stats.pendientes }}" href="{{ url_for('admin_pendientes') }}">{{ ico('check', 22) }}<b>{{ stats.pendientes }}</b>por aprobar<small>Ver cuentas</small></a>
+    <a class="stat stat-link " href="{{ url_for('admin_pendientes') }}">{{ ico('lock', 22) }}<b>{{ stats.pendientes }}</b>suspendidas<small>Ver cuentas</small></a>
     <a class="stat stat-link" href="{{ url_for('admin_personajes') }}">{{ ico('user', 22) }}<b>{{ stats.personajes }}</b>personajes con dueño<small>Ver por usuario</small></a>
     <a class="stat stat-link" href="{{ url_for('admin_lista') }}">{{ ico('star', 22) }}<b>{{ stats.catalogo }}</b>lista de personajes<small>{{ stats.libres }} libres · gestionar</small></a>
     <a class="stat stat-link" href="{{ url_for('admin_busquedas') }}">{{ ico('search', 22) }}<b>{{ stats.busquedas }}</b>se buscan<small>Ver personajes pedidos</small></a>
