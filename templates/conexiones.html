@@ -33,7 +33,12 @@
 <section class="panel" style="margin-bottom:22px">
   <h2 class="titulo-seccion cursivo" style="margin-bottom:14px">{{ ico("message", 24) }}Tus chats</h2>
   {% for f in activas %}
-    {% call persona(f) %}<a class="btn btn-neon btn-sm" href="{{ url_for('chat', match_id=f.match.id) }}" data-abrir-chat="{{ f.match.id }}">Abrir chat</a>{% endcall %}
+    {% call persona(f) %}<a class="btn btn-neon btn-sm" href="{{ url_for('chat', match_id=f.match.id) }}" data-abrir-chat="{{ f.match.id }}">Abrir chat</a>
+        <form method="post" action="{{ url_for('match_eliminar', mid=f.match.id) }}"
+              data-confirmar="¿Eliminar el match con {{ f.usuario.username }}? Se borra el chat para los dos y no se puede deshacer.">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <button class="btn btn-peligro btn-sm">{{ ico('trash', 16) }}Eliminar match</button>
+        </form>{% endcall %}
   {% else %}
     <div class="vacio">Cuando alguien acepte tu solicitud (o aceptes la suya), el chat aparece aquí.</div>
   {% endfor %}

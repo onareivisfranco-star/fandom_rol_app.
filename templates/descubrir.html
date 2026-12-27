@@ -39,6 +39,10 @@
         <div class="fila-botones" style="justify-content:center">
           <a class="btn btn-neon btn-sm" href="{{ url_for('descubrir') }}">Quitar filtros</a>
           <a class="btn btn-suave btn-sm" href="{{ url_for('matches') }}">Ver mis matches</a>
+          <form method="post" action="{{ url_for('matches_volver_a_ver') }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <button class="btn btn-linea btn-sm">Volver a ver los que pasé</button>
+          </form>
         </div>
       </div>
       {% for pj in cartas|reverse %}

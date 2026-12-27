@@ -3,6 +3,7 @@ import hmac
 import io
 import os
 import time
+import unicodedata
 from collections import defaultdict, deque
 import random
 import re
@@ -716,6 +717,50 @@ def perfil_usuario(uid):
     return render_template('perfil.html', u=u, conexion=conexion_con(u.id))
 
 
+def clave_personaje(nombre, fandom):
+    """Mismo personaje aunque cambien mayúsculas, tildes o espacios de más."""
+    def limpio(t):
+        return ''.join(c for c in unicodedata.normalize('NFD', norm(t)) if not unicodedata.combining(c))
+    return limpio(clave_fandom(fandom)), limpio(nombre)
+
+
+def iguales_en_lista(nombre, fandom, excepto=None):
+    clave = clave_personaje(nombre, fandom)
+    return [p for p in Personaje.query.order_by(Personaje.id).all()
+            if p.id != excepto and clave_personaje(p.nombre, p.fandom) == clave]
+
+
+def motivo_repetido(iguales, fandom, usuario):
+    """Por qué no se puede tomar ese personaje, o None. Los OC pueden repetirse entre personas."""
+    if usuario is not None and any(p.usuario_id == usuario.id for p in iguales):
+        return 'Ese personaje ya está en tu galería.' if usuario.id == current_user.id else f'{usuario.username} ya tiene ese personaje.'
+    ocupado = next((p for p in iguales if p.usuario_id is not None), None)
+    if ocupado is not None and clave_fandom(fandom) != 'oc':
+        return f'{ocupado.nombre} ya lo tiene {ocupado.dueno.username}.'
+    return None
+
+
+def unir_repetidos():
+    """Quita las copias libres de personajes que ya tienen dueño (quedaron antes de asociarse solos)."""
+    grupos = defaultdict(list)
+    for p in Personaje.query.order_by(Personaje.id).all():
+        grupos[clave_personaje(p.nombre, p.fandom)].append(p)
+    for filas in grupos.values():
+        con_dueno = next((p for p in filas if p.usuario_id is not None), None)
+        if con_dueno is None:
+            continue
+        for p in filas:
+            if p.usuario_id is None:
+                for campo in ('avatar_url', 'descripcion', 'etiquetas', 'genero', 'tipo_rol'):
+                    if not getattr(con_dueno, campo):
+                        setattr(con_dueno, campo, getattr(p, campo))
+                foto = p.avatar_url
+                Interes.query.filter_by(personaje_id=p.id).delete()
+                db.session.delete(p)
+                borrar_foto_sin_uso(foto)
+    db.session.commit()
+
+
 def leer_formulario_personaje(pj):
     nombre = (request.form.get('nombre') or '').strip()
     fandom = (request.form.get('fandom') or '').strip()
@@ -749,14 +794,32 @@ def leer_formulario_personaje(pj):
 @login_required
 def personaje_nuevo():
     if request.method == 'POST':
-        pj = Personaje(dueno=current_user._get_current_object())
-        if leer_formulario_personaje(pj):
-            db.session.add(pj)
-            db.session.commit()
-            flash(f'{pj.nombre} ya está en tu galería.', 'success')
-            return redirect(url_for('profile'))
-        db.session.rollback()
-    return render_template('personaje_form.html', pj=None)
+        yo = current_user._get_current_object()
+        nombre = (request.form.get('nombre') or '').strip()[:100]
+        fandom = (request.form.get('fandom') or '').strip()[:100]
+        iguales = iguales_en_lista(nombre, fandom) if nombre and fandom else []
+        motivo = motivo_repetido(iguales, fandom, yo)
+        if motivo:
+            flash(motivo, 'warning')
+        else:
+            libre = next((p for p in iguales if p.usuario_id is None), None)
+            pj = libre or Personaje()
+            oficial = (libre.nombre, libre.fandom) if libre else None
+            if leer_formulario_personaje(pj):
+                if oficial:                      # se respeta cómo está escrito en la lista
+                    pj.nombre, pj.fandom = oficial
+                pj.dueno = yo
+                db.session.add(pj)
+                db.session.commit()
+                flash(f'{pj.nombre} ya estaba en la lista: ahora es tuyo.' if libre
+                      else f'{pj.nombre} ya está en tu galería.', 'success')
+                return redirect(url_for('profile'))
+            db.session.rollback()
+    return render_template('personaje_form.html', pj=None, fandoms=fandoms_de_la_lista())
+
+
+def fandoms_de_la_lista():
+    return sorted({etiqueta_fandom(p.fandom) for p in Personaje.query.all()}, key=str.lower)
 
 
 @app.route('/personaje/<int:pid>/editar', methods=['GET', 'POST'])
@@ -766,12 +829,21 @@ def personaje_editar(pid):
     if pj.usuario_id != current_user.id:
         abort(403)
     if request.method == 'POST':
-        if leer_formulario_personaje(pj):
+        nombre = (request.form.get('nombre') or '').strip()[:100]
+        fandom = (request.form.get('fandom') or '').strip()[:100]
+        cambia = clave_personaje(nombre, fandom) != clave_personaje(pj.nombre, pj.fandom)
+        iguales = iguales_en_lista(nombre, fandom, excepto=pj.id) if cambia and nombre and fandom else []
+        motivo = motivo_repetido(iguales, fandom, current_user._get_current_object())
+        if motivo:
+            flash(motivo, 'warning')
+        elif leer_formulario_personaje(pj):
             db.session.commit()
+            unir_repetidos()      # si ahora coincide con uno libre, quedan como uno solo
             flash('Cambios guardados.', 'success')
             return redirect(url_for('profile'))
-        db.session.rollback()
-    return render_template('personaje_form.html', pj=pj)
+        else:
+            db.session.rollback()
+    return render_template('personaje_form.html', pj=pj, fandoms=fandoms_de_la_lista())
 
 
 @app.route('/personaje/<int:pid>/estado', methods=['POST'])
@@ -1183,6 +1255,34 @@ def responder_conexion(mid, accion):
     abort(404)
 
 
+@app.route('/matches/<int:mid>/eliminar', methods=['POST'])
+@login_required
+def match_eliminar(mid):
+    """Cualquiera de los dos puede eliminar el match. Se borra para ambos, con su chat."""
+    m = match_del_usuario(mid)
+    a, b = m.user1_id, m.user2_id
+    # los "me interesa" entre los dos pasan a "pasar", para que no vuelvan a hacer match solos
+    for yo, otro in ((a, b), (b, a)):
+        sus = [p.id for p in Personaje.query.filter_by(usuario_id=otro).all()]
+        if sus:
+            (Interes.query.filter(Interes.usuario_id == yo, Interes.personaje_id.in_(sus))
+             .update({'decision': 'pass'}, synchronize_session=False))
+    db.session.delete(m)                       # borra también los mensajes
+    db.session.commit()
+    flash('Match y chat eliminados.', 'info')
+    return redirect(url_for('matches'))
+
+
+@app.route('/matches/volver-a-ver', methods=['POST'])
+@login_required
+def matches_volver_a_ver():
+    n = Interes.query.filter_by(usuario_id=current_user.id, decision='pass').delete()
+    db.session.commit()
+    flash(f'Listo: {n} personaje(s) que habías pasado pueden volver a salirte.' if n
+          else 'No tienes personajes pasados.', 'info')
+    return redirect(url_for('descubrir'))
+
+
 def marcar_leido(m, yo, hasta):
     if m.user1_id == yo:
         m.leido1 = max(m.leido1 or 0, hasta)
@@ -1565,10 +1665,19 @@ def admin_pj_nuevo():
         u = Usuario.query.filter(func.lower(Usuario.username) == quien.lower()).first()
         if u is None:
             return responder_admin(f'No existe el usuario {quien}.', ok=False)
-    for p in Personaje.query.all():
-        if p.grupo == clave_fandom(fandom) and norm(p.nombre) == norm(nombre):
-            dueno = f' (lo tiene {p.dueno.username})' if p.dueno else ' (está libre)'
-            return responder_admin(f'{p.nombre} ya está en la lista de {etiqueta_fandom(p.fandom)}{dueno}.', ok=False)
+    iguales = iguales_en_lista(nombre, fandom)
+    libre = next((p for p in iguales if p.usuario_id is None), None)
+    if u is None and iguales:
+        p = iguales[0]
+        dueno = f' (lo tiene {p.dueno.username})' if p.dueno else ' (está libre)'
+        return responder_admin(f'{p.nombre} ya está en la lista de {etiqueta_fandom(p.fandom)}{dueno}.', ok=False)
+    motivo = motivo_repetido(iguales, fandom, u) if u is not None else None
+    if motivo:
+        return responder_admin(motivo, ok=False)
+    if libre is not None:                       # ya estaba libre en la lista: se le asigna
+        libre.dueno, libre.estado_rol = u, 'Buscando rol'
+        db.session.commit()
+        return responder_admin(f'{libre.nombre} ya estaba en la lista: ahora es de {u.username}.', id=libre.id)
     pj = Personaje(nombre=nombre, fandom=fandom, dueno=u, estado_rol='Buscando rol' if u else 'Libre')
     db.session.add(pj)
     db.session.commit()
@@ -1753,6 +1862,7 @@ with app.app_context():
         migrar_columnas()
     agregar_columnas_nuevas()
     importar_fotos_antiguas()
+    unir_repetidos()
 
 
 if __name__ == '__main__':

@@ -5,6 +5,7 @@
   <h1 class="titulo-seccion cursivo" style="margin-bottom:18px">{{ 'Editar a ' ~ pj.nombre if pj else 'Nuevo personaje' }}</h1>
   <form method="post" enctype="multipart/form-data" style="display:grid;gap:16px">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <datalist id="fandoms">{% for f in fandoms %}<option value="{{ f }}">{% endfor %}</datalist>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px">
       <div>
         <label class="et" for="nombre">Nombre del personaje</label>
@@ -12,7 +13,7 @@
       </div>
       <div>
         <label class="et" for="fandom">Fandom, anime o serie (o “OC”)</label>
-        <input id="fandom" class="campo" name="fandom" required maxlength="100" value="{{ pj.fandom if pj else request.form.get('fandom', '') }}">
+        <input id="fandom" class="campo" name="fandom" list="fandoms" autocomplete="off" required maxlength="100" value="{{ pj.fandom if pj else request.form.get('fandom', '') }}">
       </div>
       <div>
         <label class="et" for="etiquetas">Etiquetas</label>

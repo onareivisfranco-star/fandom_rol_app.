@@ -23,6 +23,11 @@
       <div class="fila-botones" style="margin-top:auto">
         <a class="btn btn-neon btn-sm" href="{{ url_for('chat', match_id=f.match.id) }}" data-abrir-chat="{{ f.match.id }}">{{ ico('message', 16) }}Enviar mensaje</a>
         {% if f.suyo %}<a class="btn btn-suave btn-sm" href="{{ url_for('personaje', pid=f.suyo.id) }}">Ver personaje</a>{% endif %}
+        <form method="post" action="{{ url_for('match_eliminar', mid=f.match.id) }}"
+              data-confirmar="¿Eliminar el match con {{ f.usuario.username }}? Se borra el chat para los dos y no se puede deshacer.">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <button class="btn btn-peligro btn-sm">{{ ico('trash', 16) }}Eliminar match</button>
+        </form>
       </div>
     </article>
     {% endfor %}
